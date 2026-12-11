@@ -86,7 +86,11 @@ for i, n in enumerate(reversed(payload)):
             n -= 9
     total += n
 check = (10 - total % 10) % 10
-print("".join(map(str, payload)) + str(check), 7000 + secrets.randbelow(3000))
+pan = "".join(map(str, payload)) + str(check)
+cvv = str(700 + secrets.randbelow(300))
+while cvv in pan[-4:]:
+    cvv = str(700 + secrets.randbelow(300))
+print(pan, cvv)
 PY
 read -r PAN CVV < <(python3 "$TMP_DIR/gen_card.py")
 EMAIL="buyer-${MARK}@example.invalid"
