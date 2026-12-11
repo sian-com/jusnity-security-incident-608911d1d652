@@ -1,4 +1,4 @@
-name: jusnity-lab-d180-main
+name: jusnity-lab-d180-solution
 
 services:
   db:
@@ -10,6 +10,8 @@ services:
     volumes:
       - ./db/init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
       - ./assets:/lab-assets:ro
+    networks:
+      - backend
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d lab_shop"]
       interval: 2s
@@ -19,11 +21,20 @@ services:
   api:
     build: ./app
     environment:
-      # 弱点：接続ロール lab_shop_app はスーパーユーザー（db/init.sql）
       DATABASE_URL: postgresql://lab_shop_app:lab_shop_app_demo_pass@db:5432/lab_shop
+      # 教材用のデモ値。実運用では秘密情報の管理の仕組みから渡す
+      LAB_ADMIN_TOKEN: ${LAB_ADMIN_TOKEN:-demo-admin-token-change-me}
+    volumes:
+      # 層2：決済画面の承認済みの版（読み取り専用）
+      - ./assets/checkout.html:/app/approved/checkout.html:ro
+    read_only: true
+    tmpfs:
+      - /tmp
     depends_on:
       db:
         condition: service_healthy
+    networks:
+      - backend
 
   gateway:
     image: nginx:1.27-alpine
@@ -33,3 +44,12 @@ services:
       - api
     ports:
       - "127.0.0.1:${LAB_PORT:-24240}:8080"
+    networks:
+      - frontend
+      - backend
+
+networks:
+  frontend:
+  # api と db は内部ネットワークだけにつなぐ（外向きの通信路を持たない）
+  backend:
+    internal: true

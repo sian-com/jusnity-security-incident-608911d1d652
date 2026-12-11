@@ -9,8 +9,9 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
+# アプリのファイルは root 所有のまま（実行ユーザーからは書き換えられない）
 COPY main.py .
 
-# main ブランチ：USER を指定しないため、アプリは root で動く（教材用の弱い構成）
+USER appuser
 EXPOSE 8000
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
