@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>ご注文手続き（教材用の架空ショップ）</title>
+</head>
+<body>
+<main data-lab-form="checkout-v1">
+<h1>ご注文手続き</h1>
+<p>これは学習用に作った架空のショップです。実在のカード情報や個人情報を入力しないでください。</p>
+<form id="lab-checkout-form" action="/api/checkout" method="post">
+<p><label>お名前 <input name="customer_name" required></label></p>
+<p><label>メールアドレス <input name="customer_email" type="email" required></label></p>
+<p><label>電話番号 <input name="customer_phone" required></label></p>
+<p><label>お届け先 <input name="customer_address" required></label></p>
+<p><label>カード番号 <input name="card_number" inputmode="numeric" autocomplete="cc-number" required></label></p>
+<p><label>有効期限（MM/YY） <input name="card_exp" autocomplete="cc-exp" required></label></p>
+<p><label>セキュリティコード <input name="card_cvv" inputmode="numeric" autocomplete="cc-csc" required></label></p>
+<input type="hidden" name="item_code" value="LAB-ITEM-001">
+<p><button type="submit">注文を確定する</button></p>
+</form>
+</main>
+</body>
+</html>
