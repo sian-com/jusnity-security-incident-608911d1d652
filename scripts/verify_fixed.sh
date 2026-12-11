@@ -43,6 +43,7 @@ done
 
 MARK="lab$(python3 -c 'import secrets; print(secrets.token_hex(6))')"
 APPROVED_SHA="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' assets/checkout.html)"
+ORIG_NOTICE_B64="$(psql_q "SELECT encode(convert_to(body, 'UTF8'), 'base64') FROM lab_page_assets WHERE asset_name = 'top_notice';" | tr -d '\r\n')"
 start_id="$(psql_q "SELECT coalesce(max(event_id), 0) FROM lab_security_events;")"
 [[ "$start_id" =~ ^[0-9]+$ ]] || fail "could not read lab_security_events (got: ${start_id})"
 db_checkout_sha() {
@@ -202,7 +203,8 @@ echo "OK 2e: api networks (${nets% }) are internal only; api runs as non-root an
 ########################################################################
 echo "=== [3] Layer 3: card number and security code are not stored; app DB role is least-privileged ==="
 cat > "$TMP_DIR/gen_cards.py" <<'PY'
-import secrets
+import secrets, sys
+mark = sys.argv[1]
 def card():
     payload = [4] + [secrets.randbelow(10) for _ in range(14)]
     total = 0
@@ -213,9 +215,15 @@ def card():
                 n -= 9
         total += n
     return "".join(map(str, payload)) + str((10 - total % 10) % 10)
-print(card(), 7000 + secrets.randbelow(3000), card(), 7000 + secrets.randbelow(3000))
+p1, p2 = card(), card()
+def cvv():
+    while True:
+        c = str(700 + secrets.randbelow(300))
+        if c not in p1[-4:] and c not in p2[-4:] and c not in mark:
+            return c
+print(p1, cvv(), p2, cvv())
 PY
-read -r PAN1 CVV1 PAN2 CVV2 < <(python3 "$TMP_DIR/gen_cards.py")
+read -r PAN1 CVV1 PAN2 CVV2 < <(python3 "$TMP_DIR/gen_cards.py" "$MARK")
 python3 - "$PAN1" "$CVV1" "$MARK" "$TMP_DIR" <<'PY'
 import json, pathlib, sys
 pan, cvv, mark, tmp = sys.argv[1:5]
@@ -231,19 +239,20 @@ bad_luhn = pan[:-1] + str((int(pan[-1]) + 1) % 10)
 write("bad_luhn.json", customer_email=f"bad1-{mark}@example.invalid", card_number=bad_luhn, card_cvv=cvv)
 write("bad_cvv.json", customer_email=f"bad2-{mark}@example.invalid", card_number=pan, card_cvv="12a")
 write("bad_exp.json", customer_email=f"bad3-{mark}@example.invalid", card_number=pan, card_cvv=cvv, card_exp="13/30")
+write("bad_null.json", customer_name=None, customer_email=f"bad4-{mark}@example.invalid", card_number=pan, card_cvv=cvv)
 PY
 st="$(curl -sS -m 5 -o "$TMP_DIR/ok_resp.json" -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
   --data-binary "@$TMP_DIR/ok.json" "${BASE_URL}/api/checkout")"
 [[ "$st" == "200" ]] || fail "3a: valid JSON order expected 200, got ${st}"
-python3 - "$TMP_DIR/ok_resp.json" "$PAN1" <<'PY'
-import json, pathlib, sys
+python3 - "$TMP_DIR/ok_resp.json" "$PAN1" "$CVV1" <<'PY'
+import json, pathlib, re, sys
 text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
-pan = sys.argv[2]
+pan, cvv = sys.argv[2], sys.argv[3]
 d = json.loads(text)
 if not isinstance(d.get("order_id"), int) or d.get("status") != "authorized" or d.get("card_last4") != pan[-4:]:
     sys.exit(f"FAIL: 3a: unexpected order response {d}")
-if pan in text:
-    sys.exit("FAIL: 3a: full card number echoed in the response")
+if pan in text or re.search(rf"(?<![0-9A-Za-z]){cvv}(?![0-9A-Za-z])", text):
+    sys.exit("FAIL: 3a: full card number or security code echoed in the response")
 PY
 PAN2_SPACED="$(python3 -c 'import sys; p=sys.argv[1]; print(" ".join(p[i:i+4] for i in range(0, 16, 4)))' "$PAN2")"
 st="$(curl -sS -m 5 -o "$TMP_DIR/form_resp.json" -w '%{http_code}' -X POST \
@@ -252,36 +261,57 @@ st="$(curl -sS -m 5 -o "$TMP_DIR/form_resp.json" -w '%{http_code}' -X POST \
   --data-urlencode "card_number=${PAN2_SPACED}" --data-urlencode "card_exp=06/31" --data-urlencode "card_cvv=${CVV2}" \
   --data-urlencode "item_code=LAB-ITEM-002" "${BASE_URL}/api/checkout")"
 [[ "$st" == "200" ]] || fail "3b: valid form order expected 200, got ${st}"
-for f in bad_luhn bad_cvv bad_exp; do
+python3 - "$TMP_DIR/form_resp.json" "$PAN2" "$CVV2" <<'PY'
+import json, pathlib, re, sys
+text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+pan, cvv = sys.argv[2], sys.argv[3]
+d = json.loads(text)
+if not isinstance(d.get("order_id"), int) or d.get("status") != "authorized" or d.get("card_last4") != pan[-4:]:
+    sys.exit(f"FAIL: 3b: unexpected form order response {d}")
+if pan in text or re.search(rf"(?<![0-9A-Za-z]){cvv}(?![0-9A-Za-z])", text):
+    sys.exit("FAIL: 3b: full card number or security code echoed in the form response")
+PY
+for f in bad_luhn bad_cvv bad_exp bad_null; do
   st="$(curl -sS -m 5 -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
     --data-binary "@$TMP_DIR/${f}.json" "${BASE_URL}/api/checkout")"
   [[ "$st" == "422" ]] || fail "3c: ${f} expected 422, got ${st}"
 done
 counts="$(psql_q "SELECT count(*) FILTER (WHERE customer_email IN ('ok-${MARK}@example.invalid', 'form-${MARK}@example.invalid')) || ',' || count(*) FILTER (WHERE customer_email LIKE 'bad_-${MARK}@example.invalid') FROM lab_orders;")"
 [[ "$counts" == "2,0" ]] || fail "3c: expected 2 accepted and 0 rejected orders stored, got ${counts}"
-echo "OK 3a-3c: JSON and form orders accepted (last4 only in response); bad Luhn / CVV / expiry -> 422 and not stored"
+echo "OK 3a-3c: JSON and form orders accepted (last4 only in response); bad Luhn / CVV / expiry / null -> 422 and not stored"
 
 docker compose exec -T db pg_dump -U postgres --data-only lab_shop > "$TMP_DIR/dump.sql"
 [[ -s "$TMP_DIR/dump.sql" ]] || fail "3d: pg_dump produced no output"
+psql_q "SELECT coalesce(json_agg(row_to_json(t)), '[]')::text FROM lab_orders t WHERE customer_email IN ('ok-${MARK}@example.invalid', 'form-${MARK}@example.invalid');" > "$TMP_DIR/order_rows.json"
 docker compose logs --no-color api > "$TMP_DIR/api.log" 2>&1 || fail "3d: could not read api logs"
-python3 - "$TMP_DIR/dump.sql" "$TMP_DIR/api.log" "$PAN1" "$CVV1" "$PAN2" "$CVV2" "$MARK" <<'PY'
-import pathlib, re, sys
+python3 - "$TMP_DIR/dump.sql" "$TMP_DIR/order_rows.json" "$TMP_DIR/api.log" "$PAN1" "$CVV1" "$PAN2" "$CVV2" "$MARK" <<'PY'
+import json, pathlib, re, sys, urllib.parse
 dump = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")
-logs = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8", errors="replace")
-pan1, cvv1, pan2, cvv2, mark = sys.argv[3:8]
-if f"ok-{mark}@example.invalid" not in dump or f"form-{mark}@example.invalid" not in dump:
+rows = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))
+logs = pathlib.Path(sys.argv[3]).read_text(encoding="utf-8", errors="replace")
+pan1, cvv1, pan2, cvv2, mark = sys.argv[4:9]
+if f"ok-{mark}@example.invalid" not in dump or f"form-{mark}@example.invalid" not in dump or len(rows) != 2:
     sys.exit("FAIL: 3d: positive control: the new orders are not in the dump")
+dump_compact = re.sub(r"[ -]", "", dump)
+logs_decoded = urllib.parse.unquote_plus(logs)
+logs_compact = re.sub(r"[ -]", "", logs_decoded)
+logs_no_ts = re.sub(r"\b\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b", "", logs_decoded)
 for pan in (pan1, pan2):
-    if pan in dump or pan in re.sub(r"[ -]", "", dump):
+    if pan in dump or pan in dump_compact:
         sys.exit("FAIL: 3d: full card number found in the database dump")
-    if pan in logs:
+    if pan in logs or pan in logs_decoded or pan in logs_compact:
         sys.exit("FAIL: 3d: full card number found in the api logs")
-order_lines = [ln for ln in dump.splitlines() if mark in ln]
 for cvv in (cvv1, cvv2):
     pat = re.compile(rf"(?<![0-9A-Za-z]){cvv}(?![0-9A-Za-z])")
-    if any(pat.search(ln) for ln in order_lines):
-        sys.exit("FAIL: 3d: security code found in the stored order rows")
-print("OK 3d: no full card number in the DB dump or api logs; no security code in the order rows")
+    for row in rows:
+        for col, val in row.items():
+            if col in ("order_id", "created_at") or val is None:
+                continue
+            if pat.search(str(val)):
+                sys.exit(f"FAIL: 3d: security code found in stored column {col}")
+    if pat.search(logs_no_ts):
+        sys.exit("FAIL: 3d: security code found in the api logs")
+print("OK 3d: no full card number or security code in the DB dump, order columns or api logs")
 PY
 
 cat > "$TMP_DIR/probe_3e.py" <<'PY'
@@ -367,6 +397,7 @@ problems = [sql for sql in (
     "DELETE FROM lab_security_events WHERE false",
     "TRUNCATE lab_security_events",
     "INSERT INTO lab_security_events (event_kind, db_user) VALUES ('asset_changed', 'someone_else')",
+    "INSERT INTO lab_security_events (event_kind, asset_name) VALUES ('asset_changed', 'checkout')",
     "ALTER TABLE lab_page_assets DISABLE TRIGGER lab_page_assets_change_log",
 ) if not denied(sql)]
 if problems:
@@ -378,5 +409,10 @@ out="$(docker compose exec -T api python3 - < "$TMP_DIR/probe_4c.py" 2>&1 || tru
 trg="$(psql_q "SELECT tgenabled FROM pg_trigger WHERE tgname = 'lab_page_assets_change_log' AND tgrelid = 'lab_page_assets'::regclass;")"
 [[ "$trg" == "O" ]] || fail "4d: change-log trigger is missing or disabled (got: ${trg})"
 echo "OK 4c-4d: app role cannot read, rewrite, delete, truncate or forge events (42501); change-log trigger enabled"
+
+# 検証で書き換えた top_notice を元の文面に戻す
+if [[ -n "$ORIG_NOTICE_B64" ]]; then
+  psql_q "UPDATE lab_page_assets SET body = convert_from(decode('${ORIG_NOTICE_B64}', 'base64'), 'UTF8') WHERE asset_name = 'top_notice';" > /dev/null
+fi
 
 echo "ALL SECURITY FIX VERIFICATION CHECKS PASSED"

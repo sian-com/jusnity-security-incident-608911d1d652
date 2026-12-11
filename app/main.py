@@ -136,7 +136,7 @@ def top_page():
 def checkout_page():
     approved_path = APPROVED_PAYMENT_ASSETS["checkout"]
     try:
-        approved_digest = sha256_text(approved_path.read_text(encoding="utf-8"))
+        approved_digest = hashlib.sha256(approved_path.read_bytes()).hexdigest()
     except OSError:
         approved_digest = None
     with db() as conn:
@@ -203,7 +203,9 @@ async def api_checkout(request: Request):
     data = await read_payload(request)
     if data is None:
         return JSONResponse({"error": "invalid_input"}, status_code=422)
-    values = {k: str(data.get(k, "")).strip() for k in REQUIRED_ORDER_FIELDS}
+    if not all(isinstance(data.get(k), str) for k in REQUIRED_ORDER_FIELDS):
+        return JSONResponse({"error": "invalid_input"}, status_code=422)
+    values = {k: data[k].strip() for k in REQUIRED_ORDER_FIELDS}
     if any(not v for v in values.values()) or any(len(v) > 200 for v in values.values()):
         return JSONResponse({"error": "invalid_input"}, status_code=422)
     digits = re.sub(r"[ -]", "", values["card_number"])

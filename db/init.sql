@@ -107,6 +107,10 @@ GRANT INSERT (customer_name, customer_email, customer_phone, customer_address, i
 GRANT SELECT (order_id) ON lab_orders TO lab_shop_app;
 GRANT USAGE ON SEQUENCE lab_orders_order_id_seq TO lab_shop_app;
 
--- 層4：記録は追記だけ（db_user と created_at は既定値で埋まり、アプリからは指定できない）
+-- 層4：記録は追記だけ（db_user と created_at は既定値で埋まり、アプリからは指定できない。
+--      さらに RLS でトリガー由来の asset_changed の直接追記も禁止する）
 GRANT INSERT (event_kind, asset_name, detail) ON lab_security_events TO lab_shop_app;
 GRANT USAGE ON SEQUENCE lab_security_events_event_id_seq TO lab_shop_app;
+ALTER TABLE lab_security_events ENABLE ROW LEVEL SECURITY;
+CREATE POLICY lab_events_app_insert ON lab_security_events FOR INSERT TO lab_shop_app
+    WITH CHECK (event_kind IN ('integrity_mismatch', 'admin_auth_denied', 'admin_payment_asset_refused'));
